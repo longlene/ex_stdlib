@@ -1,6 +1,6 @@
 {application, ex_stdlib, [
-    {description, "An OTP library"},
-    {vsn, "0.1.0"},
+    {description, "Elixir-inspired standard library modules for Erlang"},
+    {vsn, "0.2.0"},
     {registered, []},
     {applications, [
         kernel,
@@ -9,5 +9,5 @@
     {env, []},
     {modules, []},
     {licenses, ["Apache-2.0"]},
-    {links, []}
+    {links, [{"GitHub", "https://github.com/longlene/ex_stdlib"}]}
  ]}.
