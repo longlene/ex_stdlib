@@ -80,7 +80,9 @@ test_base64_url_safe() ->
     % Test with padding removal
     TestData2 = <<"Sure.">>,
     UrlSafeEncoded2 = base:url_encode64(TestData2),
-    ?assert(binary:match(UrlSafeEncoded2, <<"=">>) =:= nomatch), % No padding
+    ?assertEqual(<<"U3VyZS4=">>, UrlSafeEncoded2),
+    ?assertEqual(<<"U3VyZS4">>, base:url_encode64(TestData2, #{padding => false})),
+    ?assertEqual(<<"_3_-_A==">>, base:url_encode64(<<255, 127, 254, 252>>)),
 
     Decoded2 = base:url_decode64(UrlSafeEncoded2),
     ?assertEqual(TestData2, Decoded2).
@@ -249,3 +251,55 @@ test_invalid_input() ->
     % Test odd-length hex
     ?assertError({invalid_base16, _}, base:decode16(<<"ABC">>)), % Odd length
     ?assertEqual(error, base:decode16(<<"ABC">>, #{})).
+
+options_test_() ->
+    [?_assertEqual({ok, <<"foob">>}, base:decode64(<<"Zm9vYg">>, #{padding => false})),
+     ?_assertEqual({ok, <<"foob">>}, base:decode64(<<"Zm9vYg==">>, [{padding, false}])),
+     ?_assertEqual(error, base:decode64(<<"Zm9vYg">>, #{})),
+     ?_assertEqual(error, base:decode64(<<"Zm9vYg=">>, #{})),
+     ?_assertEqual(error, base:decode64(<<"Zm9vYg=">>, #{padding => false})),
+     ?_assertEqual(error, base:decode64(<<"Zm9vY">>, #{padding => false})),
+     ?_assertEqual(error, base:decode64(<<"YWJj====">>, #{})),
+     ?_assertEqual(<<"Zm9vYg">>, base:encode64(<<"foob">>, [{padding, false}])),
+     ?_assertEqual({ok, <<255, 127, 254, 252>>}, base:url_decode64(<<"_3_-_A">>, #{padding => false})),
+     ?_assertEqual(<<"666f6f">>, base:encode16(<<"foo">>, #{'case' => lower})),
+     ?_assertEqual(<<"mzxw6===">>, base:encode32(<<"foo">>, #{'case' => lower})),
+     ?_assertEqual(<<"MZXW6">>, base:encode32(<<"foo">>, #{padding => false})),
+     ?_assertEqual({ok, <<"foo">>}, base:decode32(<<"mzxw6===">>, #{'case' => lower})),
+     ?_assertEqual(error, base:decode32(<<"mzxw6===">>, #{'case' => upper})),
+     ?_assertEqual({ok, <<"foo">>}, base:decode32(<<"MZXW6">>, #{padding => false})),
+     ?_assertEqual(error, base:decode32(<<"MZXW6">>, #{})),
+     ?_assertEqual(error, base:decode32(<<"ME=====">>, #{})),
+     ?_assertEqual(error, base:decode32(<<"M=E=====">>, #{})),
+     ?_assertEqual(<<"cpnmu===">>, base:hex_encode32(<<"foo">>, #{'case' => lower})),
+     ?_assertEqual({ok, <<"foo">>}, base:hex_decode32(<<"cpnmu">>, #{'case' => lower, padding => false}))].
+
+rfc4648_vectors_test_() ->
+    Vectors = [{<<>>, <<>>, <<>>, <<>>, <<>>},
+               {<<"f">>, <<"66">>, <<"MY======">>, <<"CO======">>, <<"Zg==">>},
+               {<<"fo">>, <<"666F">>, <<"MZXQ====">>, <<"CPNG====">>, <<"Zm8=">>},
+               {<<"foo">>, <<"666F6F">>, <<"MZXW6===">>, <<"CPNMU===">>, <<"Zm9v">>},
+               {<<"foob">>, <<"666F6F62">>, <<"MZXW6YQ=">>, <<"CPNMUOG=">>, <<"Zm9vYg==">>},
+               {<<"fooba">>, <<"666F6F6261">>, <<"MZXW6YTB">>, <<"CPNMUOJ1">>, <<"Zm9vYmE=">>},
+               {<<"foobar">>, <<"666F6F626172">>, <<"MZXW6YTBOI======">>, <<"CPNMUOJ1E8======">>,
+                <<"Zm9vYmFy">>}],
+    lists:append(
+      [[?_assertEqual(B16, base:encode16(D)), ?_assertEqual(D, base:decode16(B16)),
+        ?_assertEqual(B32, base:encode32(D)), ?_assertEqual(D, base:decode32(B32)),
+        ?_assertEqual(B32H, base:hex_encode32(D)), ?_assertEqual(D, base:hex_decode32(B32H)),
+        ?_assertEqual(B64, base:encode64(D)), ?_assertEqual(D, base:decode64(B64))]
+       || {D, B16, B32, B32H, B64} <- Vectors]).
+
+valid_test_() ->
+    [?_assert(base:valid16(<<"666F6F">>)),
+     ?_assertNot(base:valid16(<<"666f6f">>, #{'case' => upper})),
+     ?_assertNot(base:valid16(<<"ABC">>)),
+     ?_assert(base:valid32(<<"MZXW6===">>)),
+     ?_assertNot(base:valid32(<<"MZXW6">>)),
+     ?_assert(base:valid32(<<"MZXW6">>, [{padding, false}])),
+     ?_assert(base:hex_valid32(<<"CPNMU===">>)),
+     ?_assert(base:valid64(<<"Zm9v">>)),
+     ?_assertNot(base:valid64(<<"Zm9v!">>)),
+     ?_assert(base:valid64(<<"Zm 9v">>, #{ignore => whitespace})),
+     ?_assert(base:url_valid64(<<"_3_-_A==">>)),
+     ?_assertNot(base:url_valid64(<<"/3/+/A==">>))].

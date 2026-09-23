@@ -10,7 +10,7 @@
 %%%=============================================================================
 
 registry_test_() ->
-    {setup,
+    {foreach,
      fun setup/0,
      fun cleanup/1,
      [
@@ -32,9 +32,20 @@ registry_test_() ->
       fun test_dispatch_empty/0,
       fun test_dispatch_with_entries/0,
       fun test_via_interface/0,
+      fun test_via_gen_server/0,
+      fun test_duplicate_same_entry/0,
       fun test_concurrent_registration/0,
       fun test_pubsub_pattern/0
      ]}.
+
+%% Unlinks and shuts down a linked process, waiting until it is gone.
+stop_proc(undefined) ->
+    ok;
+stop_proc(Pid) ->
+    unlink(Pid),
+    MRef = monitor(process, Pid),
+    exit(Pid, shutdown),
+    receive {'DOWN', MRef, process, Pid, _} -> ok end.
 
 %%%=============================================================================
 %%% Setup and Cleanup
@@ -48,7 +59,7 @@ cleanup(_) ->
     lists:foreach(fun(Name) ->
         case whereis(Name) of
             undefined -> ok;
-            Pid -> exit(Pid, shutdown)
+            Pid -> stop_proc(Pid)
         end
     end, [unique_test_registry, duplicate_test_registry, test_registry]).
 
@@ -60,13 +71,13 @@ test_unique_registry_start() ->
     {ok, Pid} = registry:start_link([{keys, unique}, {name, unique_test_registry}]),
     ?assert(is_pid(Pid)),
     ?assertEqual(Pid, whereis(unique_test_registry)),
-    exit(Pid, shutdown).
+    stop_proc(Pid).
 
 test_duplicate_registry_start() ->
     {ok, Pid} = registry:start_link([{keys, duplicate}, {name, duplicate_test_registry}]),
     ?assert(is_pid(Pid)),
     ?assertEqual(Pid, whereis(duplicate_test_registry)),
-    exit(Pid, shutdown).
+    stop_proc(Pid).
 
 test_unique_register_success() ->
     {ok, _} = registry:start_link([{keys, unique}, {name, test_registry}]),
@@ -77,7 +88,7 @@ test_unique_register_success() ->
     Result = registry:lookup(test_registry, "key1"),
     ?assertEqual([{self(), "value1"}], Result),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_unique_register_conflict() ->
     {ok, _} = registry:start_link([{keys, unique}, {name, test_registry}]),
@@ -99,7 +110,7 @@ test_unique_register_conflict() ->
         ?assert(false) % Should not timeout
     end,
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_duplicate_register_multiple() ->
     {ok, _} = registry:start_link([{keys, duplicate}, {name, test_registry}]),
@@ -113,7 +124,7 @@ test_duplicate_register_multiple() ->
     ?assert(lists:member({self(), "value1"}, Result)),
     ?assert(lists:member({self(), "value2"}, Result)),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_unregister() ->
     {ok, _} = registry:start_link([{keys, unique}, {name, test_registry}]),
@@ -124,7 +135,7 @@ test_unregister() ->
     ok = registry:unregister(test_registry, "key1"),
     ?assertEqual([], registry:lookup(test_registry, "key1")),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_lookup_empty() ->
     {ok, _} = registry:start_link([{keys, unique}, {name, test_registry}]),
@@ -132,7 +143,7 @@ test_lookup_empty() ->
     Result = registry:lookup(test_registry, "nonexistent"),
     ?assertEqual([], Result),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_lookup_unique() ->
     {ok, _} = registry:start_link([{keys, unique}, {name, test_registry}]),
@@ -141,7 +152,7 @@ test_lookup_unique() ->
     Result = registry:lookup(test_registry, "key1"),
     ?assertEqual([{self(), "value1"}], Result),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_lookup_duplicate() ->
     {ok, _} = registry:start_link([{keys, duplicate}, {name, test_registry}]),
@@ -167,7 +178,7 @@ test_lookup_duplicate() ->
     ?assert(lists:member({Pid1, "value1"}, Result)),
     ?assert(lists:member({Pid2, "value2"}, Result)),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_keys() ->
     {ok, _} = registry:start_link([{keys, duplicate}, {name, test_registry}]),
@@ -181,7 +192,7 @@ test_keys() ->
     ?assert(lists:member("key1", Keys)),
     ?assert(lists:member("key2", Keys)),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_values_unique() ->
     {ok, _} = registry:start_link([{keys, unique}, {name, test_registry}]),
@@ -195,7 +206,7 @@ test_values_unique() ->
     Values2 = registry:values(test_registry, "key1", spawn(fun() -> ok end)),
     ?assertEqual([], Values2),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_values_duplicate() ->
     {ok, _} = registry:start_link([{keys, duplicate}, {name, test_registry}]),
@@ -208,7 +219,7 @@ test_values_duplicate() ->
     ?assert(lists:member("value1", Values)),
     ?assert(lists:member("value2", Values)),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_update_value_unique() ->
     {ok, _} = registry:start_link([{keys, unique}, {name, test_registry}]),
@@ -220,7 +231,7 @@ test_update_value_unique() ->
     Result = registry:lookup(test_registry, "key1"),
     ?assertEqual([{self(), 15}], Result),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_update_value_duplicate() ->
     {ok, _} = registry:start_link([{keys, duplicate}, {name, test_registry}]),
@@ -230,7 +241,7 @@ test_update_value_duplicate() ->
     Result = registry:update_value(test_registry, "key1", fun(X) -> X + 5 end),
     ?assertMatch({error, _}, Result),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_process_death_cleanup() ->
     {ok, _} = registry:start_link([{keys, unique}, {name, test_registry}]),
@@ -255,7 +266,7 @@ test_process_death_cleanup() ->
     Result2 = registry:lookup(test_registry, "key1"),
     ?assertEqual([], Result2),
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_dispatch_empty() ->
     {ok, _} = registry:start_link([{keys, duplicate}, {name, test_registry}]),
@@ -271,7 +282,7 @@ test_dispatch_empty() ->
     after 100 -> ok
     end,
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_dispatch_with_entries() ->
     {ok, _} = registry:start_link([{keys, duplicate}, {name, test_registry}]),
@@ -290,34 +301,46 @@ test_dispatch_with_entries() ->
         ?assert(false) % Should not timeout
     end,
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_via_interface() ->
     {ok, _} = registry:start_link([{keys, unique}, {name, test_registry}]),
 
-    % Test via_register
-    yes = registry:via_register(test_registry, {"agent", "metadata"}, self()),
+    yes = registry:register_name({test_registry, "agent", "metadata"}, self()),
+    no = registry:register_name({test_registry, "agent"}, self()),
+    ?assertEqual([{self(), "metadata"}], registry:lookup(test_registry, "agent")),
+    ?assertEqual(self(), registry:whereis_name({test_registry, "agent"})),
 
-    % Test via_whereis
-    ?assertEqual(self(), registry:via_whereis(test_registry, {"agent", "metadata"})),
-    ?assertEqual(self(), registry:via_whereis(test_registry, "agent")),
+    ?assertEqual(self(), registry:send({test_registry, "agent"}, test_message)),
+    receive test_message -> ok after 1000 -> ?assert(false) end,
+    ?assertExit({badarg, _}, registry:send({test_registry, "missing"}, msg)),
 
-    % Test via_send
-    self() ! clear_mailbox,
-    receive clear_mailbox -> ok end,
+    ok = registry:unregister_name({test_registry, "agent"}),
+    ?assertEqual(undefined, registry:whereis_name({test_registry, "agent"})),
 
-    registry:via_send(test_registry, "agent", test_message, []),
-    receive
-        test_message -> ok
-    after 1000 ->
-        ?assert(false) % Should receive message
-    end,
+    stop_proc(whereis(test_registry)).
 
-    % Test via_unregister
-    ok = registry:via_unregister(test_registry, "agent", self()),
-    ?assertEqual(undefined, registry:via_whereis(test_registry, "agent")),
+test_via_gen_server() ->
+    {ok, _} = registry:start_link([{keys, unique}, {name, test_registry}]),
+    Name = {via, registry, {test_registry, "agent"}},
+    {ok, Agent} = agent:start_link(fun() -> 0 end, [{name, Name}]),
+    ?assertEqual([{Agent, nil}], registry:lookup(test_registry, "agent")),
+    ?assertEqual(0, agent:get(Name, fun(State) -> State end)),
+    ok = agent:update(Name, fun(State) -> State + 1 end),
+    ?assertEqual(1, agent:get(Name, fun(State) -> State end)),
+    ?assertMatch({error, {already_started, Agent}},
+                 agent:start(fun() -> 0 end, [{name, Name}])),
+    stop_proc(Agent),
+    timer:sleep(10),
+    ?assertEqual([], registry:lookup(test_registry, "agent")),
+    stop_proc(whereis(test_registry)).
 
-    exit(whereis(test_registry), shutdown).
+test_duplicate_same_entry() ->
+    {ok, _} = registry:start_link([{keys, duplicate}, {name, test_registry}]),
+    {ok, _} = registry:register(test_registry, key, value),
+    {ok, _} = registry:register(test_registry, key, value),
+    ?assertEqual([{self(), value}, {self(), value}], registry:lookup(test_registry, key)),
+    stop_proc(whereis(test_registry)).
 
 test_concurrent_registration() ->
     {ok, _} = registry:start_link([{keys, duplicate}, {name, test_registry}]),
@@ -330,7 +353,8 @@ test_concurrent_registration() ->
         Key = "concurrent_key",
         Value = N,
         registry:register(test_registry, Key, Value),
-        Parent ! {registered, self(), Value}
+        Parent ! {registered, self(), Value},
+        receive stop -> ok end
     end) || N <- lists:seq(1, NumProcs)],
 
     % Wait for all registrations
@@ -339,8 +363,9 @@ test_concurrent_registration() ->
     % Check that all registrations succeeded
     Entries = registry:lookup(test_registry, "concurrent_key"),
     ?assertEqual(NumProcs, length(Entries)),
+    [Pid ! stop || Pid <- Pids],
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).
 
 test_pubsub_pattern() ->
     {ok, _} = registry:start_link([{keys, duplicate}, {name, test_registry}]),
@@ -373,4 +398,4 @@ test_pubsub_pattern() ->
     receive {received, subscriber1, Message} -> ok after 1000 -> ?assert(false) end,
     receive {received, subscriber2, Message} -> ok after 1000 -> ?assert(false) end,
 
-    exit(whereis(test_registry), shutdown).
+    stop_proc(whereis(test_registry)).

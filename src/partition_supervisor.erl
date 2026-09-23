@@ -32,6 +32,7 @@
 -export([count_children/1, count_children/2]).
 -export([partitions/1, partition_for/2]).
 -export([whereis_name/2]).
+-export([stop/1, stop/2, stop/3]).
 
 %% Supervisor callbacks
 -export([init/1]).
@@ -200,6 +201,28 @@ partition_for(Supervisor, PartitionKey) ->
 whereis_name(Supervisor, PartitionKey) ->
     PartitionIndex = partition_for(Supervisor, PartitionKey),
     get_partition_pid(Supervisor, PartitionIndex).
+
+%%% @doc
+%%% Synchronously stops the partition supervisor with reason `normal'.
+%%% @end
+-spec stop(pid() | atom()) -> ok.
+stop(Supervisor) ->
+    stop(Supervisor, normal, infinity).
+
+%%% @doc
+%%% Synchronously stops the partition supervisor with the given reason.
+%%% @end
+-spec stop(pid() | atom(), term()) -> ok.
+stop(Supervisor, Reason) ->
+    stop(Supervisor, Reason, infinity).
+
+%%% @doc
+%%% Synchronously stops the partition supervisor with the given reason
+%%% and timeout. All partitions and their children are shut down first.
+%%% @end
+-spec stop(pid() | atom(), term(), timeout()) -> ok.
+stop(Supervisor, Reason, Timeout) ->
+    gen:stop(Supervisor, Reason, Timeout).
 
 %%%=============================================================================
 %%% Supervisor callbacks

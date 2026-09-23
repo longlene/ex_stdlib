@@ -11,8 +11,9 @@ This project provides Erlang implementations of useful modules from Elixir's sta
 ### Core Modules
 
 - **`agent`** - Simple state management abstraction around GenServer
-- **`task`** - Asynchronous task execution with async/await patterns
-- **`registry`** - Local, decentralized key-value process storage for service discovery and pub-sub
+- **`task`** - Asynchronous task execution with async/await, await_many/yield_many and async_stream
+- **`task_supervisor`** - Dynamic supervisor for tasks, with linked and unlinked async tasks
+- **`registry`** - Local, decentralized key-value process storage for service discovery and pub-sub (usable as `{via, registry, Name}`)
 - **`process`** - Convenient process management utilities and wrappers
 - **`keyword`** - Keyword list operations and utilities inspired by Elixir
 - **`uri`** - URI parsing, manipulation, and encoding/decoding utilities
@@ -20,6 +21,10 @@ This project provides Erlang implementations of useful modules from Elixir's sta
 - **`path`** - Cross-platform file system path manipulation and utilities
 - **`function`** - Function utilities including composition, currying, and memoization
 - **`dynamic_supervisor`** - Dynamic supervisor optimized for millions of children
+- **`partition_supervisor`** - Supervisor that starts multiple partitions of the same child
+- **`version`** - Semantic version parsing, comparison and requirement matching (`~> 1.2`, `>= 1.0.0 and < 2.0.0`)
+- **`tuple`** - Tuple utilities
+- **`bitwise`** - Bitwise operations
 
 ### Features
 

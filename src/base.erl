@@ -1,425 +1,422 @@
 %%% @doc
-%%% Base encoding and decoding module.
+%%% Base encoding and decoding module, inspired by Elixir's Base module.
 %%%
 %%% This module provides functions for encoding and decoding data using
-%%% various base encoding schemes: base16 (hex), base32, base64, and their
-%%% URL-safe variants.
+%%% the encodings of RFC 4648: base16 (hex), base32, base32hex, base64
+%%% and URL-safe base64.
 %%%
 %%% Examples:
 %%% ```
-%%% Encoded = base:encode64("Hello, World!"),
-%%% Decoded = base:decode64(Encoded),
-%%% HexEncoded = base:encode16("binary data"),
-%%% UrlSafe = base:url_encode64("data with + and /").
+%%% <<"Zm9vYmFy">> = base:encode64(<<"foobar">>),
+%%% <<"foobar">> = base:decode64(<<"Zm9vYmFy">>),
+%%% {ok, <<"foob">>} = base:decode64(<<"Zm9vYg">>, #{padding => false}),
+%%% <<"666f6f">> = base:encode16(<<"foo">>, #{'case' => lower}).
 %%% '''
+%%%
+%%% == Options ==
+%%%
+%%% Options are given as a map or a property list:
+%%% <ul>
+%%% <li>`padding' - `true' (default) to add padding when encoding and
+%%%     require it when decoding; `false' to omit it when encoding and
+%%%     make it optional when decoding.</li>
+%%% <li>`case' - `upper' (default for encoding), `lower', or `mixed'
+%%%     (decoding only) for base16 and base32. `letter_case' is accepted
+%%%     as an alias. Base16 and base32 decoding default to `mixed'.</li>
+%%% <li>`ignore' - `whitespace' to ignore whitespace when decoding;
+%%%     `none' (default) rejects it.</li>
+%%% </ul>
+%%%
+%%% == Return values ==
+%%%
+%%% The one-argument decode functions return the decoded binary and raise
+%%% `{invalid_baseNN, Reason}' on invalid input, like Elixir's `decodeNN!'.
+%%% The two-argument versions return `{ok, Binary}' or `error'.
 %%% @end
 -module(base).
 
 %% API - Base64
--export([encode64/1, decode64/1, decode64/2]).
--export([url_encode64/1, url_decode64/1, url_decode64/2]).
+-export([encode64/1, encode64/2, decode64/1, decode64/2, valid64/1, valid64/2]).
+-export([url_encode64/1, url_encode64/2, url_decode64/1, url_decode64/2,
+         url_valid64/1, url_valid64/2]).
 
 %% API - Base32
--export([encode32/1, decode32/1, decode32/2]).
--export([hex_encode32/1, hex_decode32/1, hex_decode32/2]).
+-export([encode32/1, encode32/2, decode32/1, decode32/2, valid32/1, valid32/2]).
+-export([hex_encode32/1, hex_encode32/2, hex_decode32/1, hex_decode32/2,
+         hex_valid32/1, hex_valid32/2]).
 
 %% API - Base16
--export([encode16/1, decode16/1, decode16/2]).
+-export([encode16/1, encode16/2, decode16/1, decode16/2, valid16/1, valid16/2]).
 
 %% Types
 -type encode_case() :: upper | lower.
--type padding() :: true | false.
--type decode_options() :: #{ignore => whitespace | none, letter_case => mixed | upper | lower}.
+-type decode_case() :: upper | lower | mixed.
+-type padding() :: boolean().
+-type option() :: {padding, padding()}
+                | {'case', decode_case()}
+                | {letter_case, decode_case()}
+                | {ignore, whitespace | none}.
+-type options() :: #{padding => padding(),
+                     'case' => decode_case(),
+                     letter_case => decode_case(),
+                     ignore => whitespace | none}
+                 | [option()].
+%% Kept for backwards compatibility.
+-type decode_options() :: options().
 
--export_type([encode_case/0, padding/0, decode_options/0]).
+-export_type([encode_case/0, decode_case/0, padding/0, option/0, options/0,
+              decode_options/0]).
+
+-define(B32, <<"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567">>).
+-define(B32HEX, <<"0123456789ABCDEFGHIJKLMNOPQRSTUV">>).
+-define(B64, <<"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/">>).
+-define(B64URL, <<"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_">>).
 
 %%%=============================================================================
-%%% Base64 Functions
+%%% Base64
 %%%=============================================================================
 
 %%% @doc
-%%% Encodes binary data using Base64 encoding.
-%%%
-%%% Returns a binary containing the Base64-encoded data with padding.
+%%% Encodes data using Base64, with padding.
 %%% @end
--spec encode64(binary() | iodata()) -> binary().
+-spec encode64(iodata()) -> binary().
 encode64(Data) ->
-    base64:encode(Data).
+    encode64(Data, #{}).
 
 %%% @doc
-%%% Decodes Base64-encoded data.
-%%%
-%%% Returns the decoded binary data. Raises an error if the input is invalid.
+%%% Encodes data using Base64. Accepts the `padding' option.
 %%% @end
--spec decode64(binary() | string()) -> binary().
+-spec encode64(iodata(), options()) -> binary().
+encode64(Data, Opts) ->
+    base64:encode(iolist_to_binary(Data), #{mode => standard, padding => padding(opts(Opts))}).
+
+%%% @doc
+%%% Decodes Base64 data, raising `{invalid_base64, Reason}' on invalid input.
+%%% @end
+-spec decode64(iodata()) -> binary().
 decode64(Data) ->
-    try
-        base64:decode(Data)
-    catch
-        error:Reason -> error({invalid_base64, Reason})
-    end.
+    bang(decode(Data, #{}, ?B64, 6), invalid_base64).
 
 %%% @doc
-%%% Decodes Base64-encoded data with options.
-%%%
-%%% Options:
-%%% - ignore: whitespace | none - whether to ignore whitespace characters
-%%% Returns {ok, Decoded} on success, or error on invalid input.
+%%% Decodes Base64 data. Accepts the `padding' and `ignore' options.
 %%% @end
--spec decode64(binary() | string(), decode_options()) -> {ok, binary()} | error.
-decode64(Data, Options) ->
-    try
-        CleanData = maybe_ignore_whitespace(Data, Options),
-        Decoded = base64:decode(CleanData),
-        {ok, Decoded}
-    catch
-        throw:has_whitespace -> error;
-        _:_ -> error
-    end.
+-spec decode64(iodata(), options()) -> {ok, binary()} | error.
+decode64(Data, Opts) ->
+    decode(Data, opts(Opts), ?B64, 6).
 
 %%% @doc
-%%% Encodes binary data using URL-safe Base64 encoding.
-%%%
-%%% URL-safe Base64 uses '-' and '_' instead of '+' and '/', and omits padding.
+%%% Checks whether the data is valid Base64.
 %%% @end
--spec url_encode64(binary() | iodata()) -> binary().
+-spec valid64(iodata()) -> boolean().
+valid64(Data) ->
+    valid64(Data, #{}).
+
+%%% @doc
+%%% Checks whether the data is valid Base64, with the same options as decode64/2.
+%%% @end
+-spec valid64(iodata(), options()) -> boolean().
+valid64(Data, Opts) ->
+    decode64(Data, Opts) =/= error.
+
+%%% @doc
+%%% Encodes data using URL and filename safe Base64 (`-' and `_' instead of
+%%% `+' and `/'), with padding. Pass `#{padding => false}' to omit it.
+%%% @end
+-spec url_encode64(iodata()) -> binary().
 url_encode64(Data) ->
-    Encoded = base64:encode(Data),
-    make_url_safe(Encoded).
+    url_encode64(Data, #{}).
 
 %%% @doc
-%%% Decodes URL-safe Base64-encoded data.
-%%%
-%%% Handles both padded and unpadded URL-safe Base64.
+%%% Encodes data using URL-safe Base64. Accepts the `padding' option.
 %%% @end
--spec url_decode64(binary() | string()) -> binary().
+-spec url_encode64(iodata(), options()) -> binary().
+url_encode64(Data, Opts) ->
+    base64:encode(iolist_to_binary(Data), #{mode => urlsafe, padding => padding(opts(Opts))}).
+
+%%% @doc
+%%% Decodes URL-safe Base64 data, raising `{invalid_base64, Reason}' on
+%%% invalid input.
+%%% @end
+-spec url_decode64(iodata()) -> binary().
 url_decode64(Data) ->
-    try
-        StandardData = make_standard_base64(Data),
-        base64:decode(StandardData)
-    catch
-        error:Reason -> error({invalid_base64, Reason})
-    end.
+    bang(decode(Data, #{}, ?B64URL, 6), invalid_base64).
 
 %%% @doc
-%%% Decodes URL-safe Base64-encoded data with options.
-%%%
-%%% Returns {ok, Decoded} on success, or error on invalid input.
+%%% Decodes URL-safe Base64 data. Accepts the `padding' and `ignore' options.
 %%% @end
--spec url_decode64(binary() | string(), decode_options()) -> {ok, binary()} | error.
-url_decode64(Data, Options) ->
-    try
-        CleanData = maybe_ignore_whitespace(Data, Options),
-        StandardData = make_standard_base64(CleanData),
-        Decoded = base64:decode(StandardData),
-        {ok, Decoded}
-    catch
-        throw:has_whitespace -> error;
-        _:_ -> error
-    end.
+-spec url_decode64(iodata(), options()) -> {ok, binary()} | error.
+url_decode64(Data, Opts) ->
+    decode(Data, opts(Opts), ?B64URL, 6).
+
+%%% @doc
+%%% Checks whether the data is valid URL-safe Base64.
+%%% @end
+-spec url_valid64(iodata()) -> boolean().
+url_valid64(Data) ->
+    url_valid64(Data, #{}).
+
+%%% @doc
+%%% Checks whether the data is valid URL-safe Base64, with options.
+%%% @end
+-spec url_valid64(iodata(), options()) -> boolean().
+url_valid64(Data, Opts) ->
+    url_decode64(Data, Opts) =/= error.
 
 %%%=============================================================================
-%%% Base32 Functions
+%%% Base32
 %%%=============================================================================
 
 %%% @doc
-%%% Encodes binary data using standard Base32 encoding.
-%%%
-%%% Uses the standard Base32 alphabet (A-Z, 2-7) with padding.
+%%% Encodes data using Base32 (A-Z, 2-7), with padding.
 %%% @end
--spec encode32(binary() | iodata()) -> binary().
+-spec encode32(iodata()) -> binary().
 encode32(Data) ->
-    encode_base32(iolist_to_binary(Data), standard_base32_alphabet()).
+    encode32(Data, #{}).
 
 %%% @doc
-%%% Decodes standard Base32-encoded data.
-%%%
-%%% Returns the decoded binary data. Raises an error if the input is invalid.
+%%% Encodes data using Base32. Accepts the `padding' and `case' options.
 %%% @end
--spec decode32(binary() | string()) -> binary().
+-spec encode32(iodata(), options()) -> binary().
+encode32(Data, Opts) ->
+    encode(Data, opts(Opts), ?B32, 5).
+
+%%% @doc
+%%% Decodes Base32 data, raising `{invalid_base32, Reason}' on invalid input.
+%%% @end
+-spec decode32(iodata()) -> binary().
 decode32(Data) ->
-    try
-        decode_base32(to_binary(Data), standard_base32_alphabet())
-    catch
-        error:Reason -> error({invalid_base32, Reason})
-    end.
+    bang(decode(Data, #{}, ?B32, 5), invalid_base32).
 
 %%% @doc
-%%% Decodes standard Base32-encoded data with options.
-%%%
-%%% Returns {ok, Decoded} on success, or error on invalid input.
+%%% Decodes Base32 data. Accepts the `padding', `case' and `ignore' options.
 %%% @end
--spec decode32(binary() | string(), decode_options()) -> {ok, binary()} | error.
-decode32(Data, Options) ->
-    try
-        CleanData = maybe_ignore_whitespace(to_binary(Data), Options),
-        Decoded = decode_base32(CleanData, standard_base32_alphabet()),
-        {ok, Decoded}
-    catch
-        throw:has_whitespace -> error;
-        _:_ -> error
-    end.
+-spec decode32(iodata(), options()) -> {ok, binary()} | error.
+decode32(Data, Opts) ->
+    decode(Data, opts(Opts), ?B32, 5).
 
 %%% @doc
-%%% Encodes binary data using Base32 hex encoding.
-%%%
-%%% Uses the extended hex alphabet (0-9, A-V) with padding.
+%%% Checks whether the data is valid Base32.
 %%% @end
--spec hex_encode32(binary() | iodata()) -> binary().
+-spec valid32(iodata()) -> boolean().
+valid32(Data) ->
+    valid32(Data, #{}).
+
+%%% @doc
+%%% Checks whether the data is valid Base32, with options.
+%%% @end
+-spec valid32(iodata(), options()) -> boolean().
+valid32(Data, Opts) ->
+    decode32(Data, Opts) =/= error.
+
+%%% @doc
+%%% Encodes data using Base32 with the extended hex alphabet (0-9, A-V),
+%%% with padding.
+%%% @end
+-spec hex_encode32(iodata()) -> binary().
 hex_encode32(Data) ->
-    encode_base32(iolist_to_binary(Data), hex_base32_alphabet()).
+    hex_encode32(Data, #{}).
 
 %%% @doc
-%%% Decodes Base32 hex-encoded data.
-%%%
-%%% Returns the decoded binary data. Raises an error if the input is invalid.
+%%% Encodes data using Base32 hex. Accepts the `padding' and `case' options.
 %%% @end
--spec hex_decode32(binary() | string()) -> binary().
+-spec hex_encode32(iodata(), options()) -> binary().
+hex_encode32(Data, Opts) ->
+    encode(Data, opts(Opts), ?B32HEX, 5).
+
+%%% @doc
+%%% Decodes Base32 hex data, raising `{invalid_base32, Reason}' on invalid input.
+%%% @end
+-spec hex_decode32(iodata()) -> binary().
 hex_decode32(Data) ->
-    try
-        decode_base32(to_binary(Data), hex_base32_alphabet())
-    catch
-        error:Reason -> error({invalid_base32, Reason})
-    end.
+    bang(decode(Data, #{}, ?B32HEX, 5), invalid_base32).
 
 %%% @doc
-%%% Decodes Base32 hex-encoded data with options.
-%%%
-%%% Returns {ok, Decoded} on success, or error on invalid input.
+%%% Decodes Base32 hex data. Accepts the `padding', `case' and `ignore' options.
 %%% @end
--spec hex_decode32(binary() | string(), decode_options()) -> {ok, binary()} | error.
-hex_decode32(Data, Options) ->
-    try
-        CleanData = maybe_ignore_whitespace(to_binary(Data), Options),
-        Decoded = decode_base32(CleanData, hex_base32_alphabet()),
-        {ok, Decoded}
-    catch
-        throw:has_whitespace -> error;
-        _:_ -> error
-    end.
+-spec hex_decode32(iodata(), options()) -> {ok, binary()} | error.
+hex_decode32(Data, Opts) ->
+    decode(Data, opts(Opts), ?B32HEX, 5).
+
+%%% @doc
+%%% Checks whether the data is valid Base32 hex.
+%%% @end
+-spec hex_valid32(iodata()) -> boolean().
+hex_valid32(Data) ->
+    hex_valid32(Data, #{}).
+
+%%% @doc
+%%% Checks whether the data is valid Base32 hex, with options.
+%%% @end
+-spec hex_valid32(iodata(), options()) -> boolean().
+hex_valid32(Data, Opts) ->
+    hex_decode32(Data, Opts) =/= error.
 
 %%%=============================================================================
-%%% Base16 Functions
+%%% Base16
 %%%=============================================================================
 
 %%% @doc
-%%% Encodes binary data using Base16 (hexadecimal) encoding.
-%%%
-%%% Returns uppercase hexadecimal by default.
+%%% Encodes data using Base16 (hexadecimal), in uppercase.
 %%% @end
--spec encode16(binary() | iodata()) -> binary().
+-spec encode16(iodata()) -> binary().
 encode16(Data) ->
-    encode_hex(iolist_to_binary(Data), upper).
+    encode16(Data, #{}).
 
 %%% @doc
-%%% Decodes Base16 (hexadecimal) encoded data.
-%%%
-%%% Accepts both uppercase and lowercase hexadecimal.
+%%% Encodes data using Base16. Accepts the `case' option.
 %%% @end
--spec decode16(binary() | string()) -> binary().
-decode16(Data) ->
-    try
-        decode_hex(to_binary(Data))
-    catch
-        error:Reason -> error({invalid_base16, Reason})
+-spec encode16(iodata(), options()) -> binary().
+encode16(Data, Opts) ->
+    case letter_case(opts(Opts), upper) of
+        lower -> binary:encode_hex(iolist_to_binary(Data), lowercase);
+        _ -> binary:encode_hex(iolist_to_binary(Data), uppercase)
     end.
 
 %%% @doc
-%%% Decodes Base16 (hexadecimal) encoded data with options.
-%%%
-%%% Options:
-%%% - letter_case: mixed | upper | lower - expected case of hex digits
-%%% Returns {ok, Decoded} on success, or error on invalid input.
+%%% Decodes Base16 data, accepting both cases. Raises
+%%% `{invalid_base16, Reason}' on invalid input.
 %%% @end
--spec decode16(binary() | string(), decode_options()) -> {ok, binary()} | error.
-decode16(Data, Options) ->
+-spec decode16(iodata()) -> binary().
+decode16(Data) ->
+    bang(decode16(Data, #{}), invalid_base16).
+
+%%% @doc
+%%% Decodes Base16 data. Accepts the `case' (default `mixed') and `ignore'
+%%% options.
+%%% @end
+-spec decode16(iodata(), options()) -> {ok, binary()} | error.
+decode16(Data, Opts0) ->
+    Opts = opts(Opts0),
+    Bin = maybe_strip_whitespace(iolist_to_binary(Data), Opts),
+    Case = letter_case(Opts, mixed),
+    case byte_size(Bin) rem 2 =:= 0 andalso hex_case_ok(Bin, Case) of
+        true -> {ok, binary:decode_hex(Bin)};
+        false -> error
+    end.
+
+%%% @doc
+%%% Checks whether the data is valid Base16.
+%%% @end
+-spec valid16(iodata()) -> boolean().
+valid16(Data) ->
+    valid16(Data, #{}).
+
+%%% @doc
+%%% Checks whether the data is valid Base16, with options.
+%%% @end
+-spec valid16(iodata(), options()) -> boolean().
+valid16(Data, Opts) ->
+    decode16(Data, Opts) =/= error.
+
+%%%=============================================================================
+%%% Internal functions
+%%%=============================================================================
+
+opts(Opts) when is_map(Opts) -> Opts;
+opts(Opts) when is_list(Opts) -> maps:from_list(proplists:unfold(Opts)).
+
+padding(Opts) ->
+    maps:get(padding, Opts, true).
+
+letter_case(Opts, Default) ->
+    maps:get('case', Opts, maps:get(letter_case, Opts, Default)).
+
+bang({ok, Decoded}, _Tag) -> Decoded;
+bang(error, Tag) -> error({Tag, invalid_input}).
+
+maybe_strip_whitespace(Bin, #{ignore := whitespace}) ->
+    << <<C>> || <<C>> <= Bin, not is_whitespace(C) >>;
+maybe_strip_whitespace(Bin, _Opts) ->
+    Bin.
+
+is_whitespace(C) -> C =:= $\s orelse C =:= $\t orelse C =:= $\n orelse C =:= $\r.
+
+hex_case_ok(Bin, Case) ->
+    lists:all(fun(C) -> hex_char_ok(C, Case) end, binary_to_list(Bin)).
+
+hex_char_ok(C, _) when C >= $0, C =< $9 -> true;
+hex_char_ok(C, Case) when C >= $A, C =< $F -> Case =/= lower;
+hex_char_ok(C, Case) when C >= $a, C =< $f -> Case =/= upper;
+hex_char_ok(_, _) -> false.
+
+%% Generic RFC 4648 encoder: Bits is 5 (base32) or 6 (base64).
+encode(Data, Opts, Alphabet0, Bits) ->
+    Alphabet = case letter_case(Opts, upper) of
+        lower -> string:lowercase(Alphabet0);
+        _ -> Alphabet0
+    end,
+    Bin = iolist_to_binary(Data),
+    Tail = bit_size(Bin) rem Bits,
+    Padded = case Tail of
+        0 -> Bin;
+        _ -> <<Bin/bitstring, 0:(Bits - Tail)>>
+    end,
+    Encoded = << <<(binary:at(Alphabet, I))>> || <<I:Bits>> <= Padded >>,
+    case padding(Opts) of
+        true -> pad(Encoded, block_chars(Bits));
+        false -> Encoded
+    end.
+
+block_chars(5) -> 8;
+block_chars(6) -> 4.
+
+pad(Encoded, Block) ->
+    case byte_size(Encoded) rem Block of
+        0 -> Encoded;
+        R -> <<Encoded/binary, (binary:copy(<<"=">>, Block - R))/binary>>
+    end.
+
+%% Generic RFC 4648 decoder.
+decode(Data, Opts, Alphabet, Bits) ->
     try
-        CleanData = maybe_ignore_whitespace(to_binary(Data), Options),
-        validate_hex_case(CleanData, Options),
-        Decoded = decode_hex(CleanData),
+        Bin = maybe_strip_whitespace(iolist_to_binary(Data), Opts),
+        Block = block_chars(Bits),
+        Body = strip_padding(Bin, Block, padding(Opts)),
+        valid_length(byte_size(Body) rem Block, Bits) orelse throw(invalid),
+        Lookup = lookup_fun(Alphabet, Bits, letter_case(Opts, mixed)),
+        Values = << <<(Lookup(C)):Bits>> || <<C>> <= Body >>,
+        Size = bit_size(Values) div 8 * 8,
+        <<Decoded:Size/bitstring, _/bitstring>> = Values,
         {ok, Decoded}
     catch
-        throw:has_whitespace -> error;
-        _:_ -> error
+        throw:invalid -> error;
+        error:badarg -> error
     end.
 
-%%%=============================================================================
-%%% Internal functions - Base64
-%%%=============================================================================
-
-%% @private
-make_url_safe(Base64) ->
-    NoPadding = binary:replace(Base64, <<"=">>, <<>>, [global]),
-    WithDash = binary:replace(NoPadding, <<"+">>, <<"-">>, [global]),
-    binary:replace(WithDash, <<"/">>, <<"_">>, [global]).
-
-%% @private
-make_standard_base64(UrlSafeBase64) ->
-    WithPlus = binary:replace(UrlSafeBase64, <<"-">>, <<"+">>, [global]),
-    WithSlash = binary:replace(WithPlus, <<"_">>, <<"/">>, [global]),
-    add_base64_padding(WithSlash).
-
-%% @private
-add_base64_padding(Data) ->
-    case byte_size(Data) rem 4 of
-        0 -> Data;
-        2 -> <<Data/binary, "==">>;
-        3 -> <<Data/binary, "=">>;
-        _ -> error(invalid_base64_length)
+%% With padding required, the input must be whole blocks; otherwise
+%% trailing padding is optional.
+strip_padding(Bin, Block, Required) ->
+    Body = string:trim(Bin, trailing, "="),
+    Pad = byte_size(Bin) - byte_size(Body),
+    case Required of
+        true when byte_size(Bin) rem Block =/= 0 -> throw(invalid);
+        _ when Pad > 0, (byte_size(Body) + Pad) rem Block =/= 0 -> throw(invalid);
+        _ when Pad >= Block -> throw(invalid);
+        _ -> Body
     end.
 
-%%%=============================================================================
-%%% Internal functions - Base32
-%%%=============================================================================
+%% Number of characters that can end the input (modulo the block size).
+valid_length(R, 5) -> lists:member(R, [0, 2, 4, 5, 7]);
+valid_length(R, 6) -> lists:member(R, [0, 2, 3]).
 
-%% @private
-standard_base32_alphabet() ->
-    <<"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567">>.
+lookup_fun(Alphabet, 6, _Case) ->
+    Map = alphabet_map(Alphabet),
+    fun(C) -> lookup(C, Map) end;
+lookup_fun(Alphabet, 5, Case) ->
+    Upper = alphabet_map(Alphabet),
+    Lower = alphabet_map(string:lowercase(Alphabet)),
+    Map = case Case of
+        upper -> Upper;
+        lower -> Lower;
+        mixed -> maps:merge(Upper, Lower)
+    end,
+    fun(C) -> lookup(C, Map) end.
 
-%% @private
-hex_base32_alphabet() ->
-    <<"0123456789ABCDEFGHIJKLMNOPQRSTUV">>.
+alphabet_map(Alphabet) ->
+    maps:from_list(lists:zip(binary_to_list(Alphabet), lists:seq(0, byte_size(Alphabet) - 1))).
 
-%% @private
-encode_base32(<<>>, _Alphabet) ->
-    <<>>;
-encode_base32(Data, Alphabet) ->
-    encode_base32_chunks(Data, Alphabet, <<>>).
-
-%% @private
-encode_base32_chunks(<<>>, _Alphabet, Acc) ->
-    Acc;
-encode_base32_chunks(Data, Alphabet, Acc) when byte_size(Data) < 5 ->
-    % Pad the last chunk
-    PaddedData = pad_to_5_bytes(Data),
-    Chunk = encode_base32_chunk(PaddedData, Alphabet),
-    PaddingSize = (5 - byte_size(Data)) * 8 div 5,
-    TrimmedChunk = binary:part(Chunk, 0, 8 - PaddingSize),
-    Padding = binary:copy(<<"=">>, PaddingSize),
-    <<Acc/binary, TrimmedChunk/binary, Padding/binary>>;
-encode_base32_chunks(<<Chunk:5/binary, Rest/binary>>, Alphabet, Acc) ->
-    EncodedChunk = encode_base32_chunk(Chunk, Alphabet),
-    encode_base32_chunks(Rest, Alphabet, <<Acc/binary, EncodedChunk/binary>>).
-
-%% @private
-encode_base32_chunk(<<A:8, B:8, C:8, D:8, E:8>>, Alphabet) ->
-    % Convert 5 bytes (40 bits) to 8 base32 characters
-    <<I1:5, I2:5, I3:5, I4:5, I5:5, I6:5, I7:5, I8:5>> = <<A:8, B:8, C:8, D:8, E:8>>,
-    <<(binary:at(Alphabet, I1)), (binary:at(Alphabet, I2)),
-      (binary:at(Alphabet, I3)), (binary:at(Alphabet, I4)),
-      (binary:at(Alphabet, I5)), (binary:at(Alphabet, I6)),
-      (binary:at(Alphabet, I7)), (binary:at(Alphabet, I8))>>.
-
-%% @private
-pad_to_5_bytes(Data) ->
-    PaddingSize = 5 - byte_size(Data),
-    <<Data/binary, 0:(PaddingSize * 8)>>.
-
-%% @private
-decode_base32(Data, Alphabet) ->
-    CleanData = remove_padding(Data),
-    decode_base32_chunks(CleanData, Alphabet, <<>>).
-
-%% @private
-decode_base32_chunks(<<>>, _Alphabet, Acc) ->
-    Acc;
-decode_base32_chunks(Data, Alphabet, Acc) when byte_size(Data) < 8 ->
-    % Handle partial chunk
-    PaddedData = <<Data/binary, (binary:copy(<<"A">>, 8 - byte_size(Data)))/binary>>,
-    DecodedChunk = decode_base32_chunk(PaddedData, Alphabet),
-    OutputSize = byte_size(Data) * 5 div 8,
-    TrimmedChunk = binary:part(DecodedChunk, 0, OutputSize),
-    <<Acc/binary, TrimmedChunk/binary>>;
-decode_base32_chunks(<<Chunk:8/binary, Rest/binary>>, Alphabet, Acc) ->
-    DecodedChunk = decode_base32_chunk(Chunk, Alphabet),
-    decode_base32_chunks(Rest, Alphabet, <<Acc/binary, DecodedChunk/binary>>).
-
-%% @private
-decode_base32_chunk(<<C1, C2, C3, C4, C5, C6, C7, C8>>, Alphabet) ->
-    I1 = base32_char_to_int(C1, Alphabet),
-    I2 = base32_char_to_int(C2, Alphabet),
-    I3 = base32_char_to_int(C3, Alphabet),
-    I4 = base32_char_to_int(C4, Alphabet),
-    I5 = base32_char_to_int(C5, Alphabet),
-    I6 = base32_char_to_int(C6, Alphabet),
-    I7 = base32_char_to_int(C7, Alphabet),
-    I8 = base32_char_to_int(C8, Alphabet),
-
-    <<A:8, B:8, C:8, D:8, E:8>> = <<I1:5, I2:5, I3:5, I4:5, I5:5, I6:5, I7:5, I8:5>>,
-    <<A, B, C, D, E>>.
-
-%% @private
-base32_char_to_int(Char, Alphabet) ->
-    case binary:match(Alphabet, <<Char>>) of
-        {Index, 1} -> Index;
-        nomatch -> error({invalid_base32_char, Char})
+lookup(C, Map) ->
+    case Map of
+        #{C := V} -> V;
+        _ -> throw(invalid)
     end.
-
-%%%=============================================================================
-%%% Internal functions - Base16
-%%%=============================================================================
-
-%% @private
-encode_hex(Data, upper) ->
-    binary:encode_hex(Data).
-
-%% @private
-decode_hex(HexData) ->
-    try
-        binary:decode_hex(HexData)
-    catch
-        error:badarg -> error(invalid_hex)
-    end.
-
-%% @private
-validate_hex_case(Data, Options) ->
-    case maps:get(letter_case, Options, mixed) of
-        mixed -> ok;
-        upper -> validate_all_upper(Data);
-        lower -> validate_all_lower(Data)
-    end.
-
-%% @private
-validate_all_upper(<<>>) -> ok;
-validate_all_upper(<<C, Rest/binary>>) when C >= $A, C =< $F; C >= $0, C =< $9 ->
-    validate_all_upper(Rest);
-validate_all_upper(_) ->
-    error(invalid_case).
-
-%% @private
-validate_all_lower(<<>>) -> ok;
-validate_all_lower(<<C, Rest/binary>>) when C >= $a, C =< $f; C >= $0, C =< $9 ->
-    validate_all_lower(Rest);
-validate_all_lower(_) ->
-    error(invalid_case).
-
-%%%=============================================================================
-%%% Internal functions - Common
-%%%=============================================================================
-
-%% @private
-to_binary(Data) when is_binary(Data) -> Data;
-to_binary(Data) when is_list(Data) -> list_to_binary(Data).
-
-%% @private
-maybe_ignore_whitespace(Data, Options) ->
-    case maps:get(ignore, Options, none) of
-        whitespace -> remove_whitespace(Data);
-        none ->
-            case has_whitespace(Data) of
-                true -> throw(has_whitespace);
-                false -> Data
-            end
-    end.
-
-%% @private
-remove_whitespace(Data) ->
-    binary:replace(Data, [<<" ">>, <<"\t">>, <<"\n">>, <<"\r">>], <<>>, [global]).
-
-%% @private
-has_whitespace(Data) ->
-    binary:match(Data, [<<" ">>, <<"\t">>, <<"\n">>, <<"\r">>]) =/= nomatch.
-
-%% @private
-remove_padding(Data) ->
-    binary:replace(Data, <<"=">>, <<>>, [global]).

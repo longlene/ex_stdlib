@@ -20,7 +20,8 @@
 %%%
 %%% Once the registry is started with a given name using
 %%% start_link/1, it can be used to register and access named
-%%% processes using the {via, registry, {registry_name, key}} tuple:
+%%% processes using the {via, registry, {registry_name, key}} tuple,
+%%% or {via, registry, {registry_name, key, value}} to also store a value:
 %%%
 %%% ```
 %%% {ok, _} = registry:start_link([{keys, unique}, {name, my_registry}]),
@@ -51,7 +52,12 @@
 -export([lookup/2, keys/2, values/3]).
 -export([dispatch/3, dispatch/4]).
 -export([update_value/3]).
+-export([register_name/2, unregister_name/1, whereis_name/1, send/2]).
 -export([via_register/3, via_unregister/3, via_whereis/2, via_send/4]).
+-deprecated([{via_register, 3, "use {via, registry, Name} or register_name/2"},
+             {via_unregister, 3, "use unregister_name/1"},
+             {via_whereis, 2, "use whereis_name/1"},
+             {via_send, 4, "use send/2"}]).
 
 %% gen_server callbacks
 -behaviour(gen_server).
@@ -66,12 +72,15 @@
 -type entry() :: {pid(), value()}.
 -type dispatcher() :: fun(([entry()]) -> term()).
 
--export_type([keys/0, key/0, value/0, registry/0, entry/0]).
+-type via_name() :: {registry(), key()} | {registry(), key(), value()}.
+
+-export_type([keys/0, key/0, value/0, registry/0, entry/0, via_name/0]).
 
 -record(state, {
     keys :: keys(),
     key_table :: ets:tid(),
-    pid_table :: ets:tid()
+    pid_table :: ets:tid(),
+    monitors = #{} :: #{pid() => reference()}
 }).
 
 %%% @doc
@@ -190,20 +199,71 @@ update_value(Registry, Key, Callback) ->
     gen_server:call(Registry, {update_value, self(), Key, Callback}).
 
 %%% @doc
-%%% Via callback for process registration.
-%%% Used internally by OTP when using {via, registry, {RegistryName, Key}} tuples.
+%%% Registers `Pid' under a `{Registry, Key}' or `{Registry, Key, Value}' name.
+%%%
+%%% This is the `{via, registry, Name}' callback used by OTP behaviours
+%%% (gen_server, gen_statem, supervisor...). The value defaults to `nil'.
+%%% Only unique registries are supported.
 %%% @end
--spec via_register(atom(), term(), pid()) -> yes | no.
-via_register(RegistryName, {Key, Value}, _Pid) ->
-    case register(RegistryName, Key, Value) of
+-spec register_name(via_name(), pid()) -> yes | no.
+register_name({Registry, Key}, Pid) ->
+    register_name({Registry, Key, nil}, Pid);
+register_name({Registry, Key, Value}, Pid) when is_pid(Pid) ->
+    case gen_server:call(Registry, {register, Pid, Key, Value}) of
         {ok, _} -> yes;
         {error, _} -> no
-    end;
-via_register(RegistryName, Key, _Pid) ->
-    via_register(RegistryName, {Key, nil}, _Pid).
+    end.
 
 %%% @doc
-%%% Via callback for process unregistration.
+%%% Unregisters a `{via, registry, Name}' name.
+%%% @end
+-spec unregister_name(via_name()) -> ok.
+unregister_name({Registry, Key}) ->
+    unregister_name({Registry, Key, nil});
+unregister_name({Registry, Key, _Value}) ->
+    case whereis_name({Registry, Key}) of
+        undefined -> ok;
+        Pid -> gen_server:call(Registry, {unregister, Pid, Key})
+    end.
+
+%%% @doc
+%%% Returns the process registered under a `{via, registry, Name}' name,
+%%% or `undefined'.
+%%% @end
+-spec whereis_name(via_name()) -> pid() | undefined.
+whereis_name({Registry, Key}) ->
+    case lookup(Registry, Key) of
+        [{Pid, _}] -> Pid;
+        _ -> undefined
+    end;
+whereis_name({Registry, Key, _Value}) ->
+    whereis_name({Registry, Key}).
+
+%%% @doc
+%%% Sends `Msg' to the process registered under a `{via, registry, Name}'
+%%% name. Exits with `{badarg, {Name, Msg}}' if no process is registered.
+%%% @end
+-spec send(via_name(), term()) -> pid().
+send(Name, Msg) ->
+    case whereis_name(Name) of
+        undefined ->
+            exit({badarg, {Name, Msg}});
+        Pid ->
+            Pid ! Msg,
+            Pid
+    end.
+
+%%% @doc
+%%% Deprecated: use `{via, registry, Name}' or register_name/2.
+%%% @end
+-spec via_register(atom(), term(), pid()) -> yes | no.
+via_register(RegistryName, {Key, Value}, Pid) ->
+    register_name({RegistryName, Key, Value}, Pid);
+via_register(RegistryName, Key, Pid) ->
+    register_name({RegistryName, Key}, Pid).
+
+%%% @doc
+%%% Deprecated: use unregister_name/1.
 %%% @end
 -spec via_unregister(atom(), term(), pid()) -> ok.
 via_unregister(RegistryName, {Key, _Value}, _Pid) ->
@@ -212,7 +272,7 @@ via_unregister(RegistryName, Key, _Pid) ->
     unregister(RegistryName, Key).
 
 %%% @doc
-%%% Via callback for process lookup.
+%%% Deprecated: use whereis_name/1.
 %%% @end
 -spec via_whereis(atom(), term()) -> pid() | undefined.
 via_whereis(RegistryName, {Key, _Value}) ->
@@ -224,7 +284,7 @@ via_whereis(RegistryName, Key) ->
     end.
 
 %%% @doc
-%%% Via callback for sending messages.
+%%% Deprecated: use send/2.
 %%% @end
 -spec via_send(atom(), term(), term(), term()) -> pid().
 via_send(RegistryName, Name, Msg, _SendOpts) ->
@@ -252,13 +312,13 @@ init(Options) ->
 
     % Create ETS tables for key->pid and pid->keys mappings
     KeyTable = ets:new(registry_keys, [
-        case Keys of unique -> set; duplicate -> bag end,
+        case Keys of unique -> set; duplicate -> duplicate_bag end,
         protected,
         {read_concurrency, true}
     ]),
 
     PidTable = ets:new(registry_pids, [
-        bag,
+        duplicate_bag,
         protected,
         {read_concurrency, true}
     ]),
@@ -278,19 +338,17 @@ handle_call({register, Pid, Key, Value}, _From, State) ->
             case ets:lookup(KeyTable, Key) of
                 [] ->
                     % Key not taken, register it
-                    monitor(process, Pid),
                     ets:insert(KeyTable, {Key, {Pid, Value}}),
                     ets:insert(PidTable, {Pid, Key}),
-                    {reply, {ok, self()}, State};
+                    {reply, {ok, self()}, ensure_monitor(Pid, State)};
                 [{Key, {ExistingPid, _}}] ->
                     {reply, {error, {already_registered, ExistingPid}}, State}
             end;
         duplicate ->
             % Always allow registration in duplicate mode
-            monitor(process, Pid),
             ets:insert(KeyTable, {Key, {Pid, Value}}),
             ets:insert(PidTable, {Pid, Key}),
-            {reply, {ok, self()}, State}
+            {reply, {ok, self()}, ensure_monitor(Pid, State)}
     end;
 
 handle_call({unregister, Pid, Key}, _From, State) ->
@@ -301,14 +359,10 @@ handle_call({unregister, Pid, Key}, _From, State) ->
     ets:delete_object(PidTable, {Pid, Key}),
 
     % Check if this process has any more keys, if not, demonitor
-    case ets:lookup(PidTable, Pid) of
-        [] ->
-            demonitor_process(Pid);
-        _ ->
-            ok
-    end,
-
-    {reply, ok, State};
+    case ets:member(PidTable, Pid) of
+        false -> {reply, ok, demonitor_process(Pid, State)};
+        true -> {reply, ok, State}
+    end;
 
 handle_call({lookup, Key}, _From, State) ->
     #state{key_table = KeyTable} = State,
@@ -359,7 +413,7 @@ handle_info({'DOWN', _MonitorRef, process, Pid, _Reason}, State) ->
     [ets:match_delete(KeyTable, {Key, {Pid, '_'}}) || Key <- Keys],
     ets:delete(PidTable, Pid),
 
-    {noreply, State};
+    {noreply, State#state{monitors = maps:remove(Pid, State#state.monitors)}};
 
 handle_info(_Info, State) ->
     {noreply, State}.
@@ -379,7 +433,18 @@ code_change(_OldVsn, State, _Extra) ->
 %%%=============================================================================
 
 %% @private
-demonitor_process(_Pid) ->
-    % In this simplified implementation, we don't track individual monitor refs
-    % The process monitor will be automatically cleaned up when the process dies
-    ok.
+ensure_monitor(Pid, #state{monitors = Monitors} = State) ->
+    case Monitors of
+        #{Pid := _} -> State;
+        _ -> State#state{monitors = Monitors#{Pid => monitor(process, Pid)}}
+    end.
+
+%% @private
+demonitor_process(Pid, #state{monitors = Monitors} = State) ->
+    case maps:take(Pid, Monitors) of
+        {Ref, Rest} ->
+            demonitor(Ref, [flush]),
+            State#state{monitors = Rest};
+        error ->
+            State
+    end.

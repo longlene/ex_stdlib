@@ -7,6 +7,8 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
+-export([test_worker_start_link/0, test_worker_start_link/2]).
+
 %%%=============================================================================
 %%% Test groups
 %%%=============================================================================
@@ -14,8 +16,25 @@
 partition_supervisor_test_() ->
     [
       fun test_start_link/0,
-      fun test_partition_distribution/0
+      fun test_partition_distribution/0,
+      fun test_start_child/0,
+      fun test_terminate_child/0,
+      fun test_which_children/0,
+      fun test_count_children/0,
+      fun test_partitions/0,
+      fun test_whereis_name/0,
+      fun test_custom_hash_function/0,
+      fun test_stop/0
      ].
+
+%% Unlinks and shuts down a linked process, waiting until it is gone.
+stop_proc(undefined) ->
+    ok;
+stop_proc(Pid) ->
+    unlink(Pid),
+    MRef = monitor(process, Pid),
+    exit(Pid, shutdown),
+    receive {'DOWN', MRef, process, Pid, _} -> ok end.
 
 %%%=============================================================================
 %%% Setup and Cleanup
@@ -32,8 +51,15 @@ cleanup(_) ->
 %%%=============================================================================
 
 % Simple test worker
+% start_child/3 appends its arguments to the child spec's start args
+test_worker_start_link() ->
+    test_worker_start_link([]).
+
+test_worker_start_link(Arg1, Arg2) ->
+    test_worker_start_link([Arg1, Arg2]).
+
 test_worker_start_link(Args) ->
-    spawn_link(fun() -> test_worker_loop(Args) end).
+    {ok, spawn_link(fun() -> test_worker_loop(Args) end)}.
 
 test_worker_loop(Args) ->
     receive
@@ -78,8 +104,8 @@ test_start_link() ->
     ?assertEqual(NamedPid, whereis(test_partition_sup)),
 
     % Cleanup
-    exit(Pid, shutdown),
-    exit(NamedPid, shutdown).
+    stop_proc(Pid),
+    stop_proc(NamedPid).
 
 test_partition_distribution() ->
     ChildSpec = #{
@@ -113,7 +139,7 @@ test_partition_distribution() ->
     ?assertEqual(Partition0, SamePartition),
 
     % Cleanup
-    exit(Pid, shutdown).
+    stop_proc(Pid).
 
 test_start_child() ->
     ChildSpec = #{
@@ -160,7 +186,7 @@ test_start_child() ->
     Child1 ! stop,
     Child2 ! stop,
     Child3 ! stop,
-    exit(Pid, shutdown).
+    stop_proc(Pid).
 
 test_terminate_child() ->
     ChildSpec = #{
@@ -191,7 +217,7 @@ test_terminate_child() ->
     ?assertEqual({error, not_found}, partition_supervisor:terminate_child(Pid, self())),
 
     % Cleanup
-    exit(Pid, shutdown).
+    stop_proc(Pid).
 
 test_which_children() ->
     ChildSpec = #{
@@ -230,7 +256,7 @@ test_which_children() ->
     % Cleanup
     Child1 ! stop,
     Child2 ! stop,
-    exit(Pid, shutdown).
+    stop_proc(Pid).
 
 test_count_children() ->
     ChildSpec = #{
@@ -265,7 +291,7 @@ test_count_children() ->
     % Cleanup
     Child1 ! stop,
     Child2 ! stop,
-    exit(Pid, shutdown).
+    stop_proc(Pid).
 
 test_partitions() ->
     ChildSpec = #{
@@ -286,8 +312,8 @@ test_partitions() ->
     ?assertEqual(8, partition_supervisor:partitions(Pid8)),
 
     % Cleanup
-    exit(Pid3, shutdown),
-    exit(Pid8, shutdown).
+    stop_proc(Pid3),
+    stop_proc(Pid8).
 
 test_whereis_name() ->
     ChildSpec = #{
@@ -314,7 +340,7 @@ test_whereis_name() ->
     ?assertEqual(PartitionPid, SamePartitionPid),
 
     % Cleanup
-    exit(Pid, shutdown).
+    stop_proc(Pid).
 
 test_custom_hash_function() ->
     ChildSpec = #{
@@ -342,7 +368,17 @@ test_custom_hash_function() ->
     ?assertEqual(0, partition_supervisor:partition_for(Pid, 12345)),
 
     % Cleanup
-    exit(Pid, shutdown).
+    stop_proc(Pid).
+
+test_stop() ->
+    ChildSpec = #{id => test_worker, start => {?MODULE, test_worker_start_link, []}},
+    {ok, Pid} = partition_supervisor:start_link(stop_test_sup, #{partitions => 2, child_spec => ChildSpec}),
+    unlink(Pid),
+    ?assertEqual(ok, partition_supervisor:stop(stop_test_sup)),
+    ?assertNot(is_process_alive(Pid)),
+    {ok, Pid2} = partition_supervisor:start_link(#{partitions => 2, child_spec => ChildSpec}),
+    ?assertEqual(ok, partition_supervisor:stop(Pid2, normal, 1000)),
+    ?assertNot(is_process_alive(Pid2)).
 
 %%%=============================================================================
 %%% Helper functions

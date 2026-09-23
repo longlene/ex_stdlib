@@ -25,7 +25,18 @@ uri_test_() ->
       fun test_merge/0,
       fun test_component_extractors/0,
       fun test_valid/0,
-      fun test_edge_cases/0
+      fun test_edge_cases/0,
+      fun test_parse_details/0,
+      fun test_new_strict/0,
+      fun test_to_string_details/0,
+      fun test_percent_encoding/0,
+      fun test_www_form/0,
+      fun test_query_encodings/0,
+      fun test_char_predicates/0,
+      fun test_default_port/0,
+      fun test_merge_rfc3986/0,
+      fun test_append_query/0,
+      fun test_append_path/0
      ]}.
 
 %%%=============================================================================
@@ -46,9 +57,8 @@ test_parse_simple_uri() ->
     URI = uri:parse("https://example.com"),
     ?assertEqual(<<"https">>, maps:get(scheme, URI)),
     ?assertEqual(<<"example.com">>, maps:get(host, URI)),
-    ?assertEqual(undefined, maps:get(port, URI)),
-    Path = maps:get(path, URI),
-    ?assert(Path =:= undefined orelse Path =:= <<>>),
+    ?assertEqual(443, maps:get(port, URI)),
+    ?assertEqual(undefined, maps:get(path, URI)),
     ?assertEqual(undefined, maps:get(query, URI)),
     ?assertEqual(undefined, maps:get(fragment, URI)).
 
@@ -125,10 +135,7 @@ test_encode_query() ->
     QueryString = uri:encode_query(Params),
 
     % Should contain encoded parameters
-    ?assert(binary:match(QueryString, <<"name=John%20Doe">>) =/= nomatch),
-    ?assert(binary:match(QueryString, <<"age=30">>) =/= nomatch),
-    ?assert(binary:match(QueryString, <<"city=New%20York">>) =/= nomatch),
-    ?assert(binary:match(QueryString, <<"&">>) =/= nomatch).
+    ?assertEqual(<<"name=John+Doe&age=30&city=New+York">>, QueryString).
 
 test_decode_query() ->
     QueryString = "name=John%20Doe&age=30&city=New%20York",
@@ -148,15 +155,15 @@ test_decode_query() ->
     ?assert(lists:member({<<"flag2">>, <<"value">>}, SimpleParams)).
 
 test_merge() ->
-    URI1 = #{scheme => <<"http">>, host => <<"example.com">>, port => 80},
-    URI2 = #{scheme => <<"https">>, port => 443, path => <<"/api">>},
-
-    Merged = uri:merge(URI1, URI2),
-
-    ?assertEqual(<<"https">>, maps:get(scheme, Merged)), % URI2 takes precedence
-    ?assertEqual(<<"example.com">>, maps:get(host, Merged)), % From URI1
-    ?assertEqual(443, maps:get(port, Merged)), % URI2 takes precedence
-    ?assertEqual(<<"/api">>, maps:get(path, Merged)). % From URI2
+    Base = #{scheme => <<"http">>, host => <<"example.com">>, port => 80},
+    Merged = uri:merge(Base, <<"/api?x=1">>),
+    ?assertEqual(<<"http://example.com/api?x=1">>, uri:to_string(Merged)),
+    ?assertEqual(<<"http://google.com">>,
+                 uri:to_string(uri:merge("http://example.com", "http://google.com"))),
+    %% base with empty path (Elixir #15179)
+    ?assertEqual(<<"http://x.com/a/b">>, uri:to_string(uri:merge("http://x.com", "a/b"))),
+    ?assertEqual(Merged, uri:resolve(Base, <<"/api?x=1">>)),
+    ?assertError({badarg, _}, uri:merge("/relative", "a")).
 
 test_component_extractors() ->
     URI = #{
@@ -227,7 +234,7 @@ test_edge_cases() ->
     % Test parsing empty string
     Empty = uri:parse(""),
     ?assertEqual(undefined, maps:get(scheme, Empty)),
-    ?assertEqual(<<>>, maps:get(path, Empty)),
+    ?assertEqual(undefined, maps:get(path, Empty)),
 
     % Test to_string with minimal URI
     MinimalURI = #{scheme => undefined, host => undefined, path => <<"/test">>},
@@ -241,3 +248,102 @@ test_edge_cases() ->
     MalformedParams = uri:decode_query("key1=value1&malformed&key2=value2"),
     ?assertEqual(3, length(MalformedParams)),
     ?assert(lists:member({<<"malformed">>, <<>>}, MalformedParams)).
+test_parse_details() ->
+    %% A colon in the path is not a scheme
+    ?assertMatch(#{scheme := undefined, path := <<"/a:b">>}, uri:parse("/a:b")),
+    ?assertMatch(#{scheme := <<"http">>, host := <<"Example.com">>},
+                 uri:parse("HTTP://Example.com")),
+    ?assertMatch(#{host := <<"::1">>, port := 8080, path := <<"/x">>},
+                 uri:parse("http://[::1]:8080/x")),
+    ?assertMatch(#{scheme := <<"mailto">>, host := undefined, path := <<"user@example.com">>},
+                 uri:parse("mailto:user@example.com")),
+    ?assertMatch(#{query := <<>>, fragment := <<>>}, uri:parse("http://a/?#")),
+    ?assertMatch(#{port := undefined}, uri:parse("foo://bar")),
+    ?assertEqual(uri:parse("http://a/b"), uri:parse(<<"http://a/b">>)).
+
+test_new_strict() ->
+    ?assertMatch({ok, #{scheme := <<"https">>, host := <<"elixir-lang.org">>,
+                        port := 443, path := <<"/">>}},
+                 uri:new(<<"https://elixir-lang.org/">>)),
+    ?assertMatch({ok, #{path := undefined}}, uri:new("https://elixir-lang.org")),
+    ?assertEqual({error, <<">">>}, uri:new(<<"/invalid_greater_than_in_path/>">>)).
+
+test_to_string_details() ->
+    ?assertEqual(<<"http://example.com/">>, uri:to_string(uri:parse("http://example.com:80/"))),
+    ?assertEqual(<<"http://example.com:8080/">>, uri:to_string(uri:parse("http://example.com:8080/"))),
+    ?assertEqual(<<"http://[::1]:4000">>, uri:to_string(uri:parse("http://[::1]:4000"))),
+    ?assertEqual(<<"foo://bar.baz">>, uri:to_string(uri:parse("foo://bar.baz"))),
+    ?assertError({badarg, _}, uri:to_string(#{host => <<"a">>, path => <<"relative">>})).
+
+test_percent_encoding() ->
+    ?assertEqual(<<"%0A">>, uri:encode(<<"\n">>, path)),
+    ?assertEqual(<<"ftp://s-ite.tld/?value=put%20it+%D0%B9">>,
+                 uri:encode(<<"ftp://s-ite.tld/?value=put it+"/utf8, 16#439/utf8>>)),
+    ?assertEqual(<<"a str%69ng">>, uri:encode(<<"a string">>, fun(C) -> C =/= $i end)),
+    ?assertEqual(<<"https://elixir-lang.org">>, uri:decode(<<"https%3A%2F%2Felixir-lang.org">>)),
+    ?assertEqual(<<"a%">>, uri:decode(<<"a%">>)).
+
+test_www_form() ->
+    ?assertEqual(<<"put%3A+it%2B%D0%B9">>, uri:encode_www_form(<<"put: it+"/utf8, 16#439/utf8>>)),
+    ?assertEqual(<<"<all in/">>, uri:decode_www_form(<<"%3Call+in%2F">>)).
+
+test_query_encodings() ->
+    ?assertEqual(<<"a=b+c">>, uri:encode_query([{a, "b c"}])),
+    ?assertEqual(<<"a=b%20c">>, uri:encode_query([{a, "b c"}], rfc3986)),
+    ?assertEqual(<<"k=v">>, uri:encode_query(#{k => v})),
+    ?assertEqual([{<<"a">>, <<"b c">>}], uri:decode_query("a=b+c")),
+    ?assertEqual([{<<"a">>, <<"b+c">>}], uri:decode_query("a=b+c", rfc3986)),
+    ?assertEqual([{<<"a">>, <<"1">>}, {<<"a">>, <<"2">>}], uri:decode_query("a=1&a=2")).
+
+test_char_predicates() ->
+    ?assert(uri:char_reserved($+)),
+    ?assertNot(uri:char_reserved($a)),
+    ?assert(uri:char_unreserved($_)),
+    ?assertNot(uri:char_unreserved($/)),
+    ?assertNot(uri:char_unescaped(${)),
+    ?assert(uri:char_unescaped($/)).
+
+test_default_port() ->
+    ?assertEqual(21, uri:default_port(<<"ftp">>)),
+    ?assertEqual(undefined, uri:default_port(<<"ponzi">>)),
+    ok = uri:default_port(<<"ponzi">>, 4000),
+    ?assertEqual(4000, uri:default_port(<<"ponzi">>)),
+    ?assertMatch(#{port := 4000}, uri:parse("ponzi://x")),
+    persistent_term:erase({uri, default_port, <<"ponzi">>}).
+
+%% RFC 3986, section 5.4
+test_merge_rfc3986() ->
+    Base = "http://a/b/c/d;p?q",
+    Cases = [{"g:h", "g:h"}, {"g", "http://a/b/c/g"}, {"./g", "http://a/b/c/g"},
+             {"g/", "http://a/b/c/g/"}, {"/g", "http://a/g"}, {"//g", "http://g"},
+             {"?y", "http://a/b/c/d;p?y"}, {"g?y", "http://a/b/c/g?y"},
+             {"#s", "http://a/b/c/d;p?q#s"}, {"g#s", "http://a/b/c/g#s"},
+             {"g?y#s", "http://a/b/c/g?y#s"}, {";x", "http://a/b/c/;x"},
+             {"g;x", "http://a/b/c/g;x"}, {"g;x?y#s", "http://a/b/c/g;x?y#s"},
+             {"", "http://a/b/c/d;p?q"}, {".", "http://a/b/c/"}, {"./", "http://a/b/c/"},
+             {"..", "http://a/b/"}, {"../", "http://a/b/"}, {"../g", "http://a/b/g"},
+             {"../..", "http://a/"}, {"../../", "http://a/"}, {"../../g", "http://a/g"},
+             {"../../../g", "http://a/g"}, {"../../../../g", "http://a/g"},
+             {"/./g", "http://a/g"}, {"/../g", "http://a/g"}, {"g.", "http://a/b/c/g."},
+             {".g", "http://a/b/c/.g"}, {"g..", "http://a/b/c/g.."}, {"..g", "http://a/b/c/..g"},
+             {"./../g", "http://a/b/g"}, {"./g/.", "http://a/b/c/g/"},
+             {"g/./h", "http://a/b/c/g/h"}, {"g/../h", "http://a/b/c/h"},
+             {"g;x=1/./y", "http://a/b/c/g;x=1/y"}, {"g;x=1/../y", "http://a/b/c/y"}],
+    [?assertEqual({Rel, list_to_binary(Expected)}, {Rel, uri:to_string(uri:merge(Base, Rel))})
+     || {Rel, Expected} <- Cases].
+
+test_append_query() ->
+    ?assertEqual(<<"http://example.com/?x=1">>,
+                 uri:to_string(uri:append_query(uri:parse("http://example.com/"), "x=1"))),
+    ?assertEqual(<<"http://example.com/?x=1&y=2">>,
+                 uri:to_string(uri:append_query(uri:parse("http://example.com/?x=1"), "y=2"))),
+    ?assertEqual(<<"http://example.com/?x=1&y=2">>,
+                 uri:to_string(uri:append_query(uri:parse("http://example.com/?x=1&"), "y=2"))).
+
+test_append_path() ->
+    ?assertEqual(<<"http://example.com/foo/my-path?x=1">>,
+                 uri:to_string(uri:append_path(uri:parse("http://example.com/foo/?x=1"), "/my-path"))),
+    ?assertEqual(<<"http://example.com/my-path">>,
+                 uri:to_string(uri:append_path(uri:parse("http://example.com"), "/my-path"))),
+    ?assertError({badarg, _}, uri:append_path(uri:parse("http://example.com"), "my-path")),
+    ?assertError({badarg, _}, uri:append_path(uri:parse("http://example.com"), "//x")).

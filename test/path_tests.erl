@@ -23,6 +23,8 @@ path_test_() ->
       fun test_split/0,
       fun test_relative_to/0,
       fun test_expand/0,
+      fun test_relative/0,
+      fun test_safe_relative/0,
       fun test_type/0,
       fun test_wildcard/0,
       fun test_cross_platform/0
@@ -71,7 +73,7 @@ test_basename() ->
     ?assertEqual("file.txt", path:basename("/path/to/file.txt", ".doc")),
 
     % Test with binary input
-    ?assertEqual("file.txt", path:basename(<<"/path/to/file.txt">>)),
+    ?assertEqual(<<"file.txt">>, path:basename(<<"/path/to/file.txt">>)),
 
     % Test edge cases
     ?assertEqual(".", path:basename(".")),
@@ -93,7 +95,7 @@ test_dirname() ->
     ?assertEqual("/", path:dirname("/file.txt")),
 
     % Test with binary input
-    ?assertEqual("/path/to", path:dirname(<<"/path/to/file.txt">>)),
+    ?assertEqual(<<"/path/to">>, path:dirname(<<"/path/to/file.txt">>)),
 
     % Test edge cases
     ?assertEqual(".", path:dirname(".")),
@@ -112,7 +114,7 @@ test_extname() ->
     ?assertEqual("", path:extname("/path/to/dir/")),
 
     % Test with binary input
-    ?assertEqual(".txt", path:extname(<<"/path/to/file.txt">>)),
+    ?assertEqual(<<".txt">>, path:extname(<<"/path/to/file.txt">>)),
 
     % Test edge cases
     ?assertEqual("", path:extname(".")),
@@ -132,7 +134,7 @@ test_rootname() ->
     ?assertEqual("/path/to/file.txt", path:rootname("/path/to/file.txt", ".doc")),
 
     % Test with binary input
-    ?assertEqual("/path/to/file", path:rootname(<<"/path/to/file.txt">>)),
+    ?assertEqual(<<"/path/to/file">>, path:rootname(<<"/path/to/file.txt">>)),
 
     % Test edge cases
     DotRoot = path:rootname("."),
@@ -153,8 +155,8 @@ test_join() ->
     ?assertEqual("/root/relative", path:join("/root", "relative")),
 
     % Test with binary inputs
-    ?assertEqual("path/to/file", path:join([<<"path">>, <<"to">>, <<"file">>])),
-    ?assertEqual("path/to", path:join(<<"path">>, <<"to">>)),
+    ?assertEqual(<<"path/to/file">>, path:join([<<"path">>, <<"to">>, <<"file">>])),
+    ?assertEqual(<<"path/to">>, path:join(<<"path">>, <<"to">>)),
 
     % Test edge cases
     ?assertEqual("", path:join([])),
@@ -163,7 +165,10 @@ test_join() ->
 
     % Test absolute path handling
     ?assertEqual("/absolute/path", path:join(["/absolute", "path"])),
-    ?assertEqual("/new/absolute", path:join(["relative", "/new/absolute"])).
+    ?assertEqual("relative/new/absolute", path:join(["relative", "/new/absolute"])),
+    ?assertEqual("foo", path:join("foo/", "")),
+    ?assertEqual("bar", path:join("", "bar")),
+    ?assertEqual("/bar", path:join("/", "bar")).
 
 test_split() ->
     % Test basic split
@@ -171,7 +176,7 @@ test_split() ->
     ?assertEqual(["/", "root", "path", "to", "file"], path:split("/root/path/to/file")),
 
     % Test with binary input
-    ?assertEqual(["path", "to", "file"], path:split(<<"path/to/file">>)),
+    ?assertEqual([<<"path">>, <<"to">>, <<"file">>], path:split(<<"path/to/file">>)),
 
     % Test edge cases
     ?assertEqual(["."], path:split(".")),
@@ -184,44 +189,70 @@ test_split() ->
     ?assert(length(WinSplit) >= 1). % Platform-dependent behavior
 
 test_relative_to() ->
-    % Test basic relative_to
     ?assertEqual("file.txt", path:relative_to("/home/user/file.txt", "/home/user")),
     ?assertEqual("subdir/file.txt", path:relative_to("/home/user/subdir/file.txt", "/home/user")),
     ?assertEqual(".", path:relative_to("/home/user", "/home/user")),
+    ?assertEqual(<<"foo">>, path:relative_to(<<"/usr/local/foo">>, <<"/usr/local">>)),
+    ?assertEqual("usr/local/foo", path:relative_to("/usr/local/foo", "/")),
+    ?assertEqual("/usr/local/foo", path:relative_to("/usr/local/foo", "/etc")),
+    ?assertEqual(".", path:relative_to("/usr/local/../foo", "/usr/foo")),
+    ?assertEqual("bar", path:relative_to("/usr/local/../foo/bar", "/usr/foo")),
+    %% force
+    ?assertEqual("..", path:relative_to("/usr", "/usr/local", [force])),
+    ?assertEqual("../foo", path:relative_to("/usr/foo", "/usr/local", [{force, true}])),
+    ?assertEqual("../../foo/bar", path:relative_to("/usr/../foo/bar", "/etc/foo", [force])),
+    %% relative paths
+    ?assertEqual("foo/bar", path:relative_to("tmp/foo/bar", "tmp")),
+    ?assertEqual("../foo/bar", path:relative_to("tmp/foo/bar", "tmp/bat")),
+    ?assertEqual("/usr/foo/bar", path:relative_to("/usr/foo/bar", "tmp/bat")),
+    ?assertEqual("bar", path:relative_to("foo/../bar", "/usr/local")),
+    ?assertEqual(".", path:relative_to("foo/..", "/usr/local")),
+    ?assertEqual("../foo", path:relative_to("../foo", "/usr/local")),
 
-    % Test when path is not under the given directory
-    AbsPath = path:relative_to("/other/path/file.txt", "/home/user"),
-    ?assert(filename:pathtype(AbsPath) =:= absolute),
-
-    % Test relative_to_cwd
     {ok, Cwd} = file:get_cwd(),
-    CwdFile = filename:join(Cwd, "test.txt"),
-    ?assertEqual("test.txt", path:relative_to_cwd(CwdFile)).
+    ?assertEqual("test.txt", path:relative_to_cwd(filename:join(Cwd, "test.txt"))),
+    ?assertEqual(<<"test.txt">>, path:relative_to_cwd(list_to_binary(filename:join(Cwd, "test.txt")))),
+    ?assertEqual("..", path:relative_to_cwd(filename:dirname(Cwd), [force])).
+
+test_relative() ->
+    ?assertEqual("usr/local/bin", path:relative("/usr/local/bin")),
+    ?assertEqual(<<"usr/local/bin">>, path:relative(<<"/usr/local/bin">>)),
+    ?assertEqual("usr/local/bin", path:relative("usr/local/bin")),
+    ?assertEqual(".", path:relative("/")).
+
+test_safe_relative() ->
+    ?assertEqual({ok, "foo"}, path:safe_relative("foo")),
+    ?assertEqual({ok, <<"deps/my_dep/app.beam">>},
+                 path:safe_relative(<<"deps/my_dep/./build/../app.beam">>, "/tmp")),
+    ?assertEqual(error, path:safe_relative("my_dep/../..")),
+    ?assertEqual(error, path:safe_relative("/usr/local", "/tmp")),
+    ?assertEqual({ok, "foo/bar"}, path:safe_join("foo", "bar")),
+    ?assertEqual({ok, <<"foo/c">>}, path:safe_join(<<"foo">>, <<"b/../c">>)),
+    ?assertEqual(error, path:safe_join("foo", "../bar")),
+    ?assertEqual(error, path:safe_join("foo", "/bar")).
 
 test_expand() ->
-    % Test basic expand (tilde expansion)
-    case os:getenv("HOME") of
-        false -> ok; % Skip test on systems without HOME
-        Home ->
-            ?assertEqual(Home, path:expand("~")),
-            ?assertEqual(filename:join(Home, "test"), path:expand("~/test"))
-    end,
+    {ok, Cwd} = file:get_cwd(),
+    {ok, [[Home]]} = init:get_argument(home),
+    ?assertEqual(Home, path:expand("~")),
+    ?assertEqual(filename:join(Home, "test"), path:expand("~/test")),
+    ?assertEqual(filename:join(Home, "b"), path:expand("~/a/../b")),
+    ?assertEqual("~foo", filename:basename(path:expand("~foo"))),
 
-    % Test environment variable expansion (basic functionality test)
-    os:putenv("TEST_VAR", "test_value"),
-    % Just test that expand doesn't crash and returns a string
-    ExpandedVar = path:expand("simple_path"),
-    ?assert(is_list(ExpandedVar)),
+    %% No environment variable expansion
+    ?assertEqual(filename:join(Cwd, "$HOME"), path:expand("$HOME")),
 
-    % Test expand with base directory
+    ?assertEqual("/foo/baz", path:expand("/foo/bar/../baz")),
+    ?assertEqual(<<"/foo/baz">>, path:expand(<<"/foo/bar/../baz">>)),
+    ?assertEqual("/", path:expand("/../..")),
+    ?assertEqual("/foo", path:expand("/foo/./")),
+    ?assertEqual(filename:join(Cwd, "foo/baz"), path:expand("foo/bar/../baz")),
+    ?assertEqual(Cwd, path:expand(".")),
+
     ?assertEqual("/base/expanded", path:expand("expanded", "/base")),
-
-    % Test with binary input
-    BinaryExpanded = path:expand(<<"simple_path">>),
-    ?assert(is_list(BinaryExpanded)),
-
-    % Clean up
-    os:unsetenv("TEST_VAR").
+    ?assertEqual("/baz/foo/bar", path:expand("foo/bar/../bar", "/baz")),
+    ?assertEqual("/foo/bar", path:expand("/foo/bar/../bar", "/baz")),
+    ?assertEqual(filename:join(Cwd, "baz/foo/bar"), path:expand("foo/bar/../bar", "baz")).
 
 test_type() ->
     % Test path types
@@ -289,13 +320,14 @@ test_cross_platform() ->
     ?assertEqual("/unix/style/path/file.txt", path:join(["/unix/style/path", "file.txt"])),
 
     % Test mixed inputs (binary and string)
-    Mixed1 = path:join([<<"/binary">>, "string", <<"path">>]),
-    ?assert(is_list(Mixed1)),
-    ?assert(lists:suffix("path", Mixed1)),
+    ?assertEqual(<<"/binary/string/path">>, path:join([<<"/binary">>, "string", <<"path">>])),
+    ?assertEqual("string/binary", path:join(["string", <<"binary">>])),
 
-    % Test that absname always returns strings
-    AbsResult = path:absname(<<"binary_input">>),
-    ?assert(is_list(AbsResult)),
+    % Results have the same type as the input path
+    ?assert(is_binary(path:absname(<<"binary_input">>))),
+    ?assert(is_list(path:absname("string_input"))),
+    ?assertEqual(<<"/tmp/"/utf8, 16#4F60/utf8, ".txt"/utf8>>,
+                 path:absname(<<16#4F60/utf8, ".txt"/utf8>>, <<"/tmp">>)),
 
     % Test path type detection works with different formats
     ?assertEqual(relative, path:type("relative")),

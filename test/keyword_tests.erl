@@ -36,7 +36,15 @@ keyword_test_() ->
       fun test_keyword/0,
       fun test_new/0,
       fun test_fetch/0,
-      fun test_complex_scenarios/0
+      fun test_complex_scenarios/0,
+      fun test_lazy/0,
+      fun test_update/0,
+      fun test_get_and_update/0,
+      fun test_merge3_intersect/0,
+      fun test_filter_reject_split_with/0,
+      fun test_pop_values/0,
+      fun test_from_keys/0,
+      fun test_validate/0
      ]}.
 
 %%%=============================================================================
@@ -85,9 +93,9 @@ test_put() ->
     NewKeywords = keyword:put(Keywords, host, "localhost"),
     ?assertEqual([{host, "localhost"}, {port, 8080}], NewKeywords),
 
-    % Test adding duplicate key
-    DuplicateKeywords = keyword:put(NewKeywords, port, 3000),
-    ?assertEqual([{port, 3000}, {host, "localhost"}, {port, 8080}], DuplicateKeywords).
+    % Putting an existing key removes all its previous entries
+    ?assertEqual([{port, 3000}, {host, "localhost"}], keyword:put(NewKeywords, port, 3000)),
+    ?assertEqual([{a, 3}], keyword:put([{a, 1}, {a, 2}], a, 3)).
 
 test_put_new() ->
     Keywords = [{port, 8080}],
@@ -107,14 +115,17 @@ test_replace() ->
     NewKeywords = keyword:replace(Keywords, port, 3000),
     ?assertEqual([{port, 3000}, {host, "localhost"}], NewKeywords),
 
-    % Replace non-existing key (should add)
-    AddedKeywords = keyword:replace(Keywords, ssl, true),
-    ?assertEqual([{ssl, true}, {port, 8080}, {host, "localhost"}], AddedKeywords),
+    % Replace in place
+    ?assertEqual([{host, "localhost"}, {port, 3000}],
+                 keyword:replace([{host, "localhost"}, {port, 8080}], port, 3000)),
 
-    % Test with duplicate keys
+    % Replace non-existing key (unchanged)
+    ?assertEqual(Keywords, keyword:replace(Keywords, ssl, true)),
+
+    % Other entries of the key are removed
     DuplicateKeys = [{port, 8080}, {port, 9000}, {host, "localhost"}],
     ReplacedDuplicate = keyword:replace(DuplicateKeys, port, 3000),
-    ?assertEqual([{port, 3000}, {port, 9000}, {host, "localhost"}], ReplacedDuplicate).
+    ?assertEqual([{port, 3000}, {host, "localhost"}], ReplacedDuplicate).
 
 test_delete() ->
     Keywords = [{port, 8080}, {host, "localhost"}, {port, 3000}],
@@ -163,7 +174,10 @@ test_merge() ->
     Keywords2 = [{ssl, true}, {port, 3000}],
 
     Merged = keyword:merge(Keywords1, Keywords2),
-    ?assertEqual([{ssl, true}, {port, 3000}, {port, 8080}, {host, "localhost"}], Merged),
+    ?assertEqual([{host, "localhost"}, {ssl, true}, {port, 3000}], Merged),
+    ?assertEqual([{b, 2}, {a, 3}, {d, 4}], keyword:merge([{a, 1}, {b, 2}], [{a, 3}, {d, 4}])),
+    ?assertEqual([{a, 3}, {a, 4}], keyword:merge([{a, 1}], [{a, 3}, {a, 4}])),
+    ?assertError(badarg, keyword:merge([{a, 1}], [not_a_pair])),
 
     % Test merging empty lists
     ?assertEqual(Keywords1, keyword:merge([], Keywords1)),
@@ -213,7 +227,7 @@ test_pop() ->
     % Pop existing key
     {Value, Rest} = keyword:pop(Keywords, port),
     ?assertEqual(8080, Value),
-    ?assertEqual([{host, "localhost"}, {port, 3000}], Rest),
+    ?assertEqual([{host, "localhost"}], Rest),
 
     % Pop non-existing key
     {DefaultValue, SameKeywords} = keyword:pop(Keywords, ssl),
@@ -255,7 +269,9 @@ test_equal() ->
     Keywords3 = [{host, "localhost"}, {port, 8080}],
 
     ?assert(keyword:equal(Keywords1, Keywords2)),
-    ?assertNot(keyword:equal(Keywords1, Keywords3)), % Order matters
+    ?assert(keyword:equal(Keywords1, Keywords3)), % Order does not matter
+    ?assertNot(keyword:equal([{a, 1}], [{a, 2}])),
+    ?assertNot(keyword:equal([{a, 1}], [{a, 1}, {a, 1}])),
     ?assert(keyword:equal([], [])).
 
 test_keyword() ->
@@ -284,7 +300,11 @@ test_new() ->
 
     % From mixed list
     MixedList = [{port, 8080}, {host, "localhost"}],
-    ?assertEqual(MixedList, keyword:new(MixedList)).
+    ?assertEqual(MixedList, keyword:new(MixedList)),
+
+    % Duplicated keys are removed, the last one prevails
+    ?assertEqual([{b, 1}, {a, 3}], keyword:new([{b, 1}, {a, 2}, {a, 3}])),
+    ?assertEqual([{a, "a"}, {b, "b"}], keyword:new([a, b], fun(K) -> {K, atom_to_list(K)} end)).
 
 test_fetch() ->
     Keywords = [{port, 8080}, {host, "localhost"}],
@@ -336,3 +356,66 @@ test_complex_scenarios() ->
     ?assert(keyword:has_key(PerfOpts, timeout)),
     ?assert(keyword:has_key(PerfOpts, pool_size)),
     ?assert(keyword:has_key(PerfOpts, max_connections)).
+
+test_lazy() ->
+    KW = [{a, 1}],
+    Boom = fun() -> error(called) end,
+    ?assertEqual(1, keyword:get_lazy(KW, a, Boom)),
+    ?assertEqual(13, keyword:get_lazy(KW, b, fun() -> 13 end)),
+    ?assertEqual(KW, keyword:put_new_lazy(KW, a, Boom)),
+    ?assertEqual([{b, 3}, {a, 1}], keyword:put_new_lazy(KW, b, fun() -> 3 end)),
+    ?assertEqual([{a, 2}], keyword:replace_lazy([{a, 1}, {a, 5}], a, fun(V) -> V * 2 end)),
+    ?assertEqual(KW, keyword:replace_lazy(KW, b, Boom)),
+    ?assertEqual({1, []}, keyword:pop_lazy([{a, 1}, {a, 2}], a, Boom)),
+    ?assertEqual({3, KW}, keyword:pop_lazy(KW, b, fun() -> 3 end)).
+
+test_update() ->
+    ?assertEqual([{a, 2}], keyword:update([{a, 1}], a, fun(V) -> V * 2 end)),
+    ?assertEqual([{b, 0}, {a, 2}], keyword:update([{b, 0}, {a, 1}, {a, 5}], a, fun(V) -> V * 2 end)),
+    ?assertError({badkey, b}, keyword:update([{a, 1}], b, fun(V) -> V end)),
+    ?assertEqual([{a, 2}], keyword:update([{a, 1}], a, 13, fun(V) -> V * 2 end)),
+    ?assertEqual([{a, 1}, {b, 11}], keyword:update([{a, 1}], b, 11, fun(V) -> V * 2 end)).
+
+test_get_and_update() ->
+    ?assertEqual({1, [{a, 2}, {b, 3}]},
+                 keyword:get_and_update([{a, 1}, {b, 3}, {a, 5}], a, fun(V) -> {V, V + 1} end)),
+    ?assertEqual({undefined, [{c, new}, {a, 1}]},
+                 keyword:get_and_update([{a, 1}], c, fun(V) -> {V, new} end)),
+    %% pop removes all entries of the key (Elixir #15604)
+    ?assertEqual({1, [{b, 2}]}, keyword:get_and_update([{a, 1}, {b, 2}, {a, 3}], a, fun(_) -> pop end)),
+    ?assertEqual({undefined, [{a, 1}]}, keyword:get_and_update([{a, 1}], b, fun(_) -> pop end)),
+    ?assertError({bad_return_value, oops}, keyword:get_and_update([{a, 1}], a, fun(_) -> oops end)).
+
+test_merge3_intersect() ->
+    Fun = fun(_K, V1, V2) -> V1 + V2 end,
+    ?assertEqual([{b, 2}, {a, 4}, {d, 4}], keyword:merge([{a, 1}, {b, 2}], [{a, 3}, {d, 4}], Fun)),
+    ?assertEqual([{a, 3}], keyword:intersect([{a, 1}, {b, 2}], [{a, 3}, {d, 4}])),
+    ?assertEqual([{a, 4}], keyword:intersect([{a, 1}, {b, 2}], [{a, 3}, {d, 4}], Fun)).
+
+test_filter_reject_split_with() ->
+    KW = [{a, 1}, {b, 2}, {c, 3}],
+    Odd = fun({_, V}) -> V rem 2 =:= 1 end,
+    ?assertEqual([{a, 1}, {c, 3}], keyword:filter(KW, Odd)),
+    ?assertEqual([{b, 2}], keyword:reject(KW, Odd)),
+    ?assertEqual({[{a, 1}, {c, 3}], [{b, 2}]}, keyword:split_with(KW, Odd)),
+    ?assertEqual(KW, keyword:to_list(KW)).
+
+test_pop_values() ->
+    ?assertEqual({[1, 3], [{b, 2}]}, keyword:pop_values([{a, 1}, {b, 2}, {a, 3}], a)),
+    ?assertEqual({[], [{b, 2}]}, keyword:pop_values([{b, 2}], a)).
+
+test_from_keys() ->
+    ?assertEqual([{a, 0}, {b, 0}], keyword:from_keys([a, b], 0)),
+    ?assertError({badarg, "a"}, keyword:from_keys(["a"], 0)).
+
+test_validate() ->
+    ?assertEqual({ok, [{one, 1}]}, keyword:validate([{one, 1}], [one, two])),
+    ?assertEqual({ok, [{two, 2}, {one, 1}]}, keyword:validate([{one, 1}], [one, {two, 2}])),
+    ?assertEqual({ok, [{two, 2}, {one, 1}]}, keyword:validate([], [{one, 1}, {two, 2}])),
+    ?assertEqual({ok, [{two, 3}]}, keyword:validate([{two, 3}], [{two, 2}])),
+    ?assertEqual({ok, [{two, 3}, {one, 1}]}, keyword:validate([{two, 3}, {one, 1}], [one, two])),
+    ?assertEqual({error, [three]}, keyword:validate([{three, 3}], [one, two])),
+    %% a key given twice but declared once
+    ?assertEqual({error, [one]}, keyword:validate([{one, 1}, {one, 2}], [one])),
+    ?assertError(badarg, keyword:validate([not_a_pair], [one])),
+    ?assertError(badarg, keyword:validate([{one, 1}], [one, "two"])).
